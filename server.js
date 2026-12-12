@@ -8,6 +8,10 @@ const crypto = require("crypto");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// =====================================
+// CHECK SUPABASE CONNECTION
+// =====================================
+
 if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY) {
     console.error("ERROR: Supabase credentials are missing.");
     process.exit(1);
@@ -28,9 +32,43 @@ const BUCKET = "news-images";
 
 const LIMITS = {
     image: 10 * 1024 * 1024,
-    pdf: 25 * 1024 * 1024,
-    video: 50 * 1024 * 1024
+    pdf: 25 * 1024 * 1024
 };
+
+// =====================================
+// CORS CONFIGURATION
+// =====================================
+
+const allowedOrigins = [
+    "https://gawebagency.github.io",
+    "http://localhost:5500",
+    "http://127.0.0.1:5500"
+];
+
+app.use((req, res, next) => {
+    const origin = req.headers.origin;
+
+    const isLocalServer =
+        origin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+
+    if (allowedOrigins.includes(origin) || isLocalServer) {
+        res.header("Access-Control-Allow-Origin", origin);
+    }
+
+    res.header("Vary", "Origin");
+    res.header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
+
+    if (req.method === "OPTIONS") {
+        return res.sendStatus(204);
+    }
+
+    next();
+});
+
+// =====================================
+// MIDDLEWARE
+// =====================================
 
 app.use(express.json({ limit: "200mb" }));
 app.use(express.static(__dirname));
@@ -55,7 +93,6 @@ function formatArticle(article) {
         image: images[0] || "",
         images,
         pdf: article.pdf_url || "",
-        video: article.video_url || "",
         publishedAt: article.created_at
     };
 }
@@ -97,8 +134,7 @@ async function uploadFile(dataUrl, type, uploadedPaths) {
 
     const patterns = {
         image: /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/,
-        pdf: /^data:application\/pdf;base64,([A-Za-z0-9+/]+={0,2})$/,
-        video: /^data:(video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/]+={0,2})$/
+        pdf: /^data:application\/pdf;base64,([A-Za-z0-9+/]+={0,2})$/
     };
 
     const match = dataUrl.match(patterns[type]);
@@ -128,10 +164,7 @@ async function uploadFile(dataUrl, type, uploadedPaths) {
         "image/png": "png",
         "image/webp": "webp",
         "image/gif": "gif",
-        "application/pdf": "pdf",
-        "video/mp4": "mp4",
-        "video/webm": "webm",
-        "video/quicktime": "mov"
+        "application/pdf": "pdf"
     };
 
     const extension = extensions[mimeType];
@@ -180,40 +213,26 @@ app.post("/api/articles", async (req, res) => {
             subtitle = "",
             content = "",
             images = [],
-            pdf = "",
-            video = ""
+            pdf = ""
         } = req.body || {};
 
-        const imageFiles = Array.isArray(images)
-            ? images
-            : [];
+        const imageFiles = Array.isArray(images) ? images : [];
 
-        const textFields = [
+        const hasText = [
             author,
             title,
             subtitle,
             content
-        ];
-
-        const hasText = textFields.some(
+        ].some(
             value => typeof value === "string" && value.trim().length > 0
         );
 
-        const hasFiles =
-            imageFiles.length > 0 ||
-            Boolean(pdf) ||
-            Boolean(video);
-
-        // REJECT ONLY COMPLETELY EMPTY SUBMISSIONS
+        const hasFiles = imageFiles.length > 0 || Boolean(pdf);
 
         if (!hasText && !hasFiles) {
             return res.status(400).json({
                 error: "Please enter at least one detail or upload a file."
             });
-        }
-
-        if (!Array.isArray(imageFiles)) {
-            throw new Error("Invalid image collection.");
         }
 
         // UPLOAD IMAGES
@@ -235,15 +254,7 @@ app.post("/api/articles", async (req, res) => {
             uploadedPaths
         );
 
-        // UPLOAD VIDEO
-
-        const videoResult = await uploadFile(
-            video,
-            "video",
-            uploadedPaths
-        );
-
-        // SAVE DATABASE RECORD
+        // SAVE PUBLICATION
 
         const { data, error } = await supabase
             .from("articles")
@@ -259,10 +270,7 @@ app.post("/api/articles", async (req, res) => {
                 image_paths: imagePaths,
 
                 pdf_url: pdfResult?.url || null,
-                pdf_path: pdfResult?.path || null,
-
-                video_url: videoResult?.url || null,
-                video_path: videoResult?.path || null
+                pdf_path: pdfResult?.path || null
             })
             .select()
             .single();
@@ -282,7 +290,7 @@ app.post("/api/articles", async (req, res) => {
     } catch (error) {
         console.error("PUBLISH ERROR:", error);
 
-        // REMOVE FILES IF DATABASE SAVE FAILS
+        // CLEAN UP NEW FILES IF DATABASE SAVE FAILS
 
         if (uploadedPaths.length) {
             const { error: cleanupError } = await supabase.storage
@@ -328,6 +336,8 @@ app.delete("/api/articles/:id", async (req, res) => {
             .eq("id", req.params.id);
 
         if (deleteError) throw deleteError;
+
+        // ALSO CLEAN UP FILES FROM OLDER PUBLICATIONS
 
         const paths = new Set([
             ...(article.image_paths || []),
@@ -378,6 +388,6 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("--------------------------------");
     console.log("THE TEAL SPOTLIGHT");
     console.log(`Server running on port ${PORT}`);
-    console.log("Images, PDFs, videos and text enabled.");
+    console.log("Images, PDFs and text enabled.");
     console.log("--------------------------------");
 });
