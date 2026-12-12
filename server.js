@@ -40,7 +40,7 @@ const LIMITS = {
 // =====================================
 
 const allowedOrigins = [
-    "https://gawebagency.github.io",
+    "https://godwin09126.github.io",
     "http://localhost:5500",
     "http://127.0.0.1:5500"
 ];
@@ -337,7 +337,7 @@ app.delete("/api/articles/:id", async (req, res) => {
 
         if (deleteError) throw deleteError;
 
-        // ALSO CLEAN UP FILES FROM OLDER PUBLICATIONS
+        // CLEAN UP FILES FROM OLDER PUBLICATIONS
 
         const paths = new Set([
             ...(article.image_paths || []),
