@@ -9,7 +9,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY) {
-    console.error("Supabase credentials are missing.");
+    console.error("ERROR: Supabase credentials are missing.");
     process.exit(1);
 }
 
@@ -24,33 +24,46 @@ const supabase = createClient(
     }
 );
 
-// Allow multiple image uploads
-app.use(express.json({ limit: "75mb" }));
+const BUCKET = "news-images";
+
+const LIMITS = {
+    image: 10 * 1024 * 1024,
+    pdf: 25 * 1024 * 1024,
+    video: 50 * 1024 * 1024
+};
+
+app.use(express.json({ limit: "200mb" }));
 app.use(express.static(__dirname));
 
-// Convert database records to website format
+// =====================================
+// FORMAT PUBLICATION
+// =====================================
+
 function formatArticle(article) {
-    const images =
-        Array.isArray(article.image_urls) &&
-        article.image_urls.length > 0
-            ? article.image_urls
-            : article.image_url
-                ? [article.image_url]
-                : [];
+    const images = Array.isArray(article.image_urls)
+        ? article.image_urls
+        : article.image_url
+            ? [article.image_url]
+            : [];
 
     return {
         id: article.id,
-        author: article.author,
-        title: article.title,
+        author: article.author || "",
+        title: article.title || "",
         subtitle: article.subtitle || "",
+        content: article.content || "",
         image: images[0] || "",
-        images: images,
-        content: article.content,
+        images,
+        pdf: article.pdf_url || "",
+        video: article.video_url || "",
         publishedAt: article.created_at
     };
 }
 
-// GET ALL ARTICLES
+// =====================================
+// GET PUBLICATIONS
+// =====================================
+
 app.get("/api/articles", async (req, res) => {
     try {
         const { data, error } = await supabase
@@ -63,142 +76,236 @@ app.get("/api/articles", async (req, res) => {
         res.json(data.map(formatArticle));
 
     } catch (error) {
-        console.error("Loading error:", error);
+        console.error("LOAD ERROR:", error);
 
         res.status(500).json({
-            error: "Could not load articles."
+            error: error.message || "Could not load publications."
         });
     }
 });
 
-// PUBLISH ARTICLE WITH MULTIPLE IMAGES
+// =====================================
+// UPLOAD FILE TO SUPABASE
+// =====================================
+
+async function uploadFile(dataUrl, type, uploadedPaths) {
+    if (!dataUrl) return null;
+
+    if (typeof dataUrl !== "string") {
+        throw new Error(`Invalid ${type} data.`);
+    }
+
+    const patterns = {
+        image: /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/,
+        pdf: /^data:application\/pdf;base64,([A-Za-z0-9+/]+={0,2})$/,
+        video: /^data:(video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/]+={0,2})$/
+    };
+
+    const match = dataUrl.match(patterns[type]);
+
+    if (!match) {
+        throw new Error(`Unsupported ${type} format.`);
+    }
+
+    const mimeType = type === "pdf"
+        ? "application/pdf"
+        : match[1];
+
+    const base64 = type === "pdf"
+        ? match[1]
+        : match[2];
+
+    const buffer = Buffer.from(base64, "base64");
+
+    if (!buffer.length || buffer.length > LIMITS[type]) {
+        throw new Error(
+            `${type} file exceeds the ${LIMITS[type] / (1024 * 1024)}MB limit.`
+        );
+    }
+
+    const extensions = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+        "image/gif": "gif",
+        "application/pdf": "pdf",
+        "video/mp4": "mp4",
+        "video/webm": "webm",
+        "video/quicktime": "mov"
+    };
+
+    const extension = extensions[mimeType];
+
+    if (!extension) {
+        throw new Error("Unsupported file extension.");
+    }
+
+    const path = `${crypto.randomUUID()}.${extension}`;
+
+    const { error } = await supabase.storage
+        .from(BUCKET)
+        .upload(path, buffer, {
+            contentType: mimeType,
+            cacheControl: "31536000",
+            upsert: false
+        });
+
+    if (error) {
+        throw new Error(`${type} upload failed: ${error.message}`);
+    }
+
+    uploadedPaths.push(path);
+
+    const { data } = supabase.storage
+        .from(BUCKET)
+        .getPublicUrl(path);
+
+    return {
+        url: data.publicUrl,
+        path
+    };
+}
+
+// =====================================
+// PUBLISH CONTENT
+// =====================================
+
 app.post("/api/articles", async (req, res) => {
     const uploadedPaths = [];
 
     try {
-        const { author, title, subtitle, content } = req.body;
+        const {
+            author = "",
+            title = "",
+            subtitle = "",
+            content = "",
+            images = [],
+            pdf = "",
+            video = ""
+        } = req.body || {};
 
-        // Support old single-image and new multiple-image formats
-        const images = Array.isArray(req.body.images)
-            ? req.body.images
-            : req.body.image
-                ? [req.body.image]
-                : [];
+        const imageFiles = Array.isArray(images)
+            ? images
+            : [];
 
-        if (!author || !title || !content) {
+        const textFields = [
+            author,
+            title,
+            subtitle,
+            content
+        ];
+
+        const hasText = textFields.some(
+            value => typeof value === "string" && value.trim().length > 0
+        );
+
+        const hasFiles =
+            imageFiles.length > 0 ||
+            Boolean(pdf) ||
+            Boolean(video);
+
+        // REJECT ONLY COMPLETELY EMPTY SUBMISSIONS
+
+        if (!hasText && !hasFiles) {
             return res.status(400).json({
-                error: "Author, title and content are required."
+                error: "Please enter at least one detail or upload a file."
             });
         }
 
-        if (images.length > 10) {
-            return res.status(400).json({
-                error: "You can upload a maximum of 10 pictures."
-            });
+        if (!Array.isArray(imageFiles)) {
+            throw new Error("Invalid image collection.");
         }
 
-        const imageUrls = [];
-        const imagePaths = [];
+        // UPLOAD IMAGES
 
-        // Upload each picture to Supabase Storage
-        for (const image of images) {
-            if (typeof image !== "string") {
-                throw new Error("Invalid image data.");
-            }
+        const imageResults = await Promise.all(
+            imageFiles.map(file =>
+                uploadFile(file, "image", uploadedPaths)
+            )
+        );
 
-            const match = image.match(
-                /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/
-            );
+        const imageUrls = imageResults.map(file => file.url);
+        const imagePaths = imageResults.map(file => file.path);
 
-            if (!match) {
-                throw new Error("Invalid image format.");
-            }
+        // UPLOAD PDF
 
-            const mimeType = match[1];
-            const imageBuffer = Buffer.from(match[2], "base64");
+        const pdfResult = await uploadFile(
+            pdf,
+            "pdf",
+            uploadedPaths
+        );
 
-            if (imageBuffer.length > 5 * 1024 * 1024) {
-                throw new Error("Each picture must not exceed 5MB.");
-            }
+        // UPLOAD VIDEO
 
-            const extension = {
-                "image/jpeg": "jpg",
-                "image/png": "png",
-                "image/webp": "webp",
-                "image/gif": "gif"
-            }[mimeType];
+        const videoResult = await uploadFile(
+            video,
+            "video",
+            uploadedPaths
+        );
 
-            const uploadedPath =
-                `${crypto.randomUUID()}.${extension}`;
+        // SAVE DATABASE RECORD
 
-            const { error: uploadError } = await supabase
-                .storage
-                .from("news-images")
-                .upload(uploadedPath, imageBuffer, {
-                    contentType: mimeType,
-                    cacheControl: "31536000",
-                    upsert: false
-                });
-
-            if (uploadError) throw uploadError;
-
-            uploadedPaths.push(uploadedPath);
-
-            const { data: publicData } = supabase
-                .storage
-                .from("news-images")
-                .getPublicUrl(uploadedPath);
-
-            imageUrls.push(publicData.publicUrl);
-            imagePaths.push(uploadedPath);
-        }
-
-        // Save article and all picture information
         const { data, error } = await supabase
             .from("articles")
             .insert({
-                author,
-                title,
-                subtitle: subtitle || "",
-                content,
+                author: String(author || "").trim(),
+                title: String(title || "").trim(),
+                subtitle: String(subtitle || "").trim(),
+                content: String(content || "").trim(),
 
-                // Keep old columns working
-                image_url: imageUrls[0] || "",
+                image_url: imageUrls[0] || null,
                 image_path: imagePaths[0] || null,
-
-                // New multiple-image columns
                 image_urls: imageUrls,
-                image_paths: imagePaths
+                image_paths: imagePaths,
+
+                pdf_url: pdfResult?.url || null,
+                pdf_path: pdfResult?.path || null,
+
+                video_url: videoResult?.url || null,
+                video_path: videoResult?.path || null
             })
             .select()
             .single();
 
-        if (error) throw error;
+        if (error) {
+            throw new Error("Database save failed: " + error.message);
+        }
 
-        res.status(201).json(formatArticle(data));
+        console.log("PUBLICATION CREATED:", data.id);
+
+        res.status(201).json({
+            success: true,
+            message: "Publication successful!",
+            article: formatArticle(data)
+        });
 
     } catch (error) {
-        console.error("Publishing error:", error);
+        console.error("PUBLISH ERROR:", error);
 
-        // Remove uploaded pictures if publishing fails
-        if (uploadedPaths.length > 0) {
-            const { error: cleanupError } = await supabase
-                .storage
-                .from("news-images")
+        // REMOVE FILES IF DATABASE SAVE FAILS
+
+        if (uploadedPaths.length) {
+            const { error: cleanupError } = await supabase.storage
+                .from(BUCKET)
                 .remove(uploadedPaths);
 
             if (cleanupError) {
-                console.error("Image cleanup error:", cleanupError);
+                console.error("CLEANUP ERROR:", cleanupError);
             }
         }
 
-        res.status(500).json({
-            error: error.message || "Could not publish article."
-        });
+        if (!res.headersSent) {
+            res.status(500).json({
+                error: error.message || "Could not publish content."
+            });
+        }
     }
 });
 
-// DELETE ARTICLE AND ALL ITS IMAGES
+// =====================================
+// DELETE PUBLICATION
+// =====================================
+
 app.delete("/api/articles/:id", async (req, res) => {
     try {
         const { data: article, error: findError } = await supabase
@@ -211,7 +318,7 @@ app.delete("/api/articles/:id", async (req, res) => {
 
         if (!article) {
             return res.status(404).json({
-                error: "Article not found."
+                error: "Publication not found."
             });
         }
 
@@ -222,43 +329,55 @@ app.delete("/api/articles/:id", async (req, res) => {
 
         if (deleteError) throw deleteError;
 
-        // Collect all old and new picture paths
-        const imagePaths = new Set([
-            ...(Array.isArray(article.image_paths)
-                ? article.image_paths
-                : []),
-            ...(article.image_path
-                ? [article.image_path]
-                : [])
-        ]);
+        const paths = new Set([
+            ...(article.image_paths || []),
+            article.image_path,
+            article.pdf_path,
+            article.video_path
+        ].filter(Boolean));
 
-        if (imagePaths.size > 0) {
-            const { error: imageError } = await supabase
-                .storage
-                .from("news-images")
-                .remove([...imagePaths]);
+        if (paths.size) {
+            const { error: storageError } = await supabase.storage
+                .from(BUCKET)
+                .remove([...paths]);
 
-            if (imageError) {
-                console.error("Image cleanup error:", imageError);
+            if (storageError) {
+                console.error("STORAGE DELETE ERROR:", storageError);
             }
         }
 
         res.json({
-            message: "Article and its pictures deleted successfully."
+            success: true,
+            message: "Publication deleted successfully."
         });
 
     } catch (error) {
-        console.error("Delete error:", error);
+        console.error("DELETE ERROR:", error);
 
         res.status(500).json({
-            error: "Could not delete article."
+            error: error.message || "Could not delete publication."
         });
     }
 });
 
+// =====================================
+// UNKNOWN API ROUTES
+// =====================================
+
+app.use("/api", (req, res) => {
+    res.status(404).json({
+        error: "API route not found."
+    });
+});
+
+// =====================================
 // START SERVER
+// =====================================
+
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Teal Spotlight running on port ${PORT}`);
-    console.log("Supabase backend configured.");
-    console.log("Multiple image upload enabled.");
+    console.log("--------------------------------");
+    console.log("THE TEAL SPOTLIGHT");
+    console.log(`Server running on port ${PORT}`);
+    console.log("Images, PDFs, videos and text enabled.");
+    console.log("--------------------------------");
 });

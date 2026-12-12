@@ -19,78 +19,105 @@
 
 <section class="publisher-hero">
     <p class="eyebrow">THE TEAL SPOTLIGHT</p>
-    <h1>Share Your Story.</h1>
-    <p>Have something interesting to share? Publish your story and put it in the spotlight.</p>
+    <h1>Publish Your Newspaper.</h1>
+    <p>Share your stories, articles, newspaper pages and publications with your readers.</p>
 </section>
 
 <main class="form-container">
 
     <form id="publish-form">
 
-        <h2>Publish a New Story</h2>
-        <p class="form-description">Complete the details below to publish your article.</p>
+        <h2>Publish Content</h2>
 
-        <label for="author">Your Name</label>
-        <input type="text" id="author" placeholder="Enter your name" required>
+        <p class="form-description">
+            Fill in any details you want. All fields are optional.
+            You can publish with just one piece of information or file.
+        </p>
 
+        <!-- Publisher Name -->
+        <label for="author">Publisher's Name</label>
+        <input
+            type="text"
+            id="author"
+            name="author"
+            placeholder="Enter your name"
+        >
+
+        <!-- Headline -->
         <label for="title">Article Headline</label>
-        <input type="text" id="title" placeholder="Enter your headline" required>
+        <input
+            type="text"
+            id="title"
+            name="title"
+            placeholder="Enter article headline"
+        >
 
+        <!-- Subtitle -->
         <label for="subtitle">Article Subtitle</label>
-        <textarea
+        <input
+            type="text"
             id="subtitle"
-            rows="3"
-            placeholder="Write a short description under your headline..."
-            required
+            name="subtitle"
+            placeholder="Enter article subtitle"
+        >
+
+
+        <!-- Article Content -->
+        <label for="content">Article Content</label>
+        <textarea
+            id="content"
+            name="content"
+            rows="8"
+            placeholder="Write your article here (Optional)..."
         ></textarea>
 
-        <!-- MULTIPLE IMAGE UPLOAD -->
-
-        <label for="image">Upload Article Pictures</label>
-
+        <!-- Newspaper Images -->
+        <label for="image">Upload Newspaper Images</label>
         <input
             type="file"
             id="image"
-            accept="image/jpeg,image/png,image/webp,image/gif"
+            name="image"
+            accept="image/jpeg,image/png,image/webp"
             multiple
         >
 
         <p class="form-description">
-            Select up to 10 pictures from your phone or computer.
-            Each picture must not exceed 5MB.
+            Upload one or multiple newspaper images.
         </p>
-
-        <!-- IMAGE PREVIEW -->
 
         <div id="image-preview" class="image-preview"></div>
 
-        <label for="content">Your Article</label>
+        <!-- PDF -->
+        <label for="pdf">Upload PDF Document</label>
+        <input
+            type="file"
+            id="pdf"
+            name="pdf"
+            accept="application/pdf"
+        >
 
-        <textarea
-            id="content"
-            rows="12"
-            placeholder="Write your complete article here..."
-            required
-        ></textarea>
-
-        <p class="fixed-category">
-            Category: <strong>Entertainment, Film and Popular Culture</strong>
+        <p class="form-description">
+            Upload a PDF newspaper or document (Optional).
         </p>
 
+        <div id="pdf-preview"></div>
+
         <button type="submit" class="submit-button">
-            PUBLISH ARTICLE
+            PUBLISH
         </button>
 
         <p id="publish-message"></p>
 
     </form>
 
+    <!-- Published Management -->
     <section class="published-management">
 
-        <h2>Manage Published Articles</h2>
+        <h2>Manage Published Content</h2>
 
         <p class="form-description">
-            View and manage your published stories.
+            View and manage your published newspapers, articles,
+            images and PDF documents.
         </p>
 
         <div id="published-articles"></div>
